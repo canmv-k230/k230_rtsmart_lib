@@ -13,6 +13,12 @@
 #include <sys/ioctl.h>
 
 /* ===== Constants (mirror kernel drv_pufs.h) ===== */
+
+/* Positive hardware results from the *_STATUS commands, not POSIX errno.
+ * Keep in sync with kernel pufs_common.h (pufs_status_t). */
+#define PUFS_STATUS_ECMPROG    9
+#define PUFS_STATUS_DENY       10
+#define PUFS_STATUS_UNSUPPORT  11
 #define PUFS_HMAC_BLOCK_MAXLEN  128
 #define PUFS_SW_KEY_MAXLEN      64
 #define PUFS_DGST_INT_STATE_LEN 64
@@ -59,6 +65,11 @@ enum pufs_op_type {
 #define PUFS_SM2_KEX        _IOWR('P', 0x4C, int)
 #define PUFS_RSA_SIGN       _IOWR('P', 0x4E, int)
 #define PUFS_RSA_VERIFY     _IOWR('P', 0x4F, int)
+
+/* Same arguments as the legacy commands, with positive PUFS status codes
+ * and negative POSIX errors. */
+#define PUFS_KEY_INOUT_STATUS   _IOWR('P', 0x12, int)
+#define PUFS_ECC_PRK_GEN_STATUS _IOWR('P', 0x44, int)
 #define PUFS_HASH_OP        _IOWR('P', 0x60, int)
 #define PUFS_HMAC_OP        _IOWR('P', 0x61, int)
 #define PUFS_CMAC_OP        _IOWR('P', 0x62, int)
@@ -66,6 +77,8 @@ enum pufs_op_type {
 #define PUFS_SP38D_OP       _IOWR('P', 0x64, int)
 #define PUFS_SP38C_OP       _IOWR('P', 0x65, int)
 #define PUFS_SP38E_OP       _IOWR('P', 0x66, int)
+#define PUFS_CIPHER_CAPS    _IOR('P', 0x67, uint32_t)
+#define PUFS_CIPHER_CAP_HW_SLOT  (1u << 0)
 #define PUFS_DRBG_INIT      _IOWR('P', 0x70, int)
 #define PUFS_DRBG_RESEED    _IOWR('P', 0x71, int)
 #define PUFS_DRBG_GENERATE  _IOWR('P', 0x72, int)
@@ -319,6 +332,13 @@ typedef struct {
     pufs_cmac_ctx_t ctx;
 } pufs_cmac_op_t;
 
+/* Hardware key selector stored in the existing cipher key buffer. */
+#define PUFS_CIPHER_SLOT_PRESENT 1u
+typedef struct {
+    uint32_t slot;
+    uint32_t present;
+} pufs_cipher_slot_t;
+
 typedef struct {
     uint8_t op;
     uint8_t cipher;
@@ -327,7 +347,10 @@ typedef struct {
     uint8_t keytype;
     uint8_t _pad[3];
     uint32_t keybits;
-    uint8_t key[PUFS_SW_KEY_MAXLEN];
+    union {
+        uint8_t key[PUFS_SW_KEY_MAXLEN];
+        pufs_cipher_slot_t hwkey;
+    };
     uint8_t iv[PUFS_BC_BLOCK_SIZE];
     uint32_t ivlen;
     uint32_t inlen;
@@ -343,7 +366,10 @@ typedef struct {
     uint8_t encrypt;
     uint8_t keytype;
     uint32_t keybits;
-    uint8_t key[PUFS_SW_KEY_MAXLEN];
+    union {
+        uint8_t key[PUFS_SW_KEY_MAXLEN];
+        pufs_cipher_slot_t hwkey;
+    };
     uint8_t iv[PUFS_BC_BLOCK_SIZE];
     uint32_t ivlen;
     uint32_t inlen;
@@ -361,7 +387,10 @@ typedef struct {
     uint8_t encrypt;
     uint8_t keytype;
     uint32_t keybits;
-    uint8_t key[PUFS_SW_KEY_MAXLEN];
+    union {
+        uint8_t key[PUFS_SW_KEY_MAXLEN];
+        pufs_cipher_slot_t hwkey;
+    };
     uint8_t nonce[PUFS_BC_BLOCK_SIZE];
     uint32_t noncelen;
     uint64_t ccm_aadlen;
@@ -383,8 +412,14 @@ typedef struct {
     uint8_t keytype2;
     uint8_t _pad[3];
     uint32_t keybits;
-    uint8_t key1[PUFS_SW_KEY_MAXLEN];
-    uint8_t key2[PUFS_SW_KEY_MAXLEN];
+    union {
+        uint8_t key1[PUFS_SW_KEY_MAXLEN];
+        pufs_cipher_slot_t hwkey1;
+    };
+    union {
+        uint8_t key2[PUFS_SW_KEY_MAXLEN];
+        pufs_cipher_slot_t hwkey2;
+    };
     uint8_t iv[PUFS_BC_BLOCK_SIZE];
     uint32_t ivlen;
     uint32_t inlen;
@@ -719,6 +754,19 @@ int drv_pufs_hash_update(drv_pufs_hash_inst *inst, const uint8_t *msg, uint32_t 
 int drv_pufs_hash_final(drv_pufs_hash_inst *inst, uint8_t *dgst, uint32_t *dlen);
 
 /* ===== HMAC API ===== */
+/*
+ * The HMAC engine takes up to PUFS_SW_KEY_MAXLEN bytes. Keys longer than the
+ * hash block (64 bytes for SHA-224/256/SM3, 128 for SHA-384/512) are hashed
+ * first (RFC 2104) and always fit. Keys of 65-128 bytes with SHA-384/512 are
+ * used as-is and do not fit: drv_pufs_hmac_init() returns -1 with errno
+ * ENOTSUP for them (the driver refuses them too).
+ */
+
+/* For a hardware key, HMAC and CMAC take PUFS_CIPHER_SLOT(slot) (see the
+ * symmetric cipher API below) or the raw slot number; init fails with EINVAL
+ * for PUFS_CIPHER_SLOT_INVALID or any value above OTPKEY_31. A software key
+ * may be NULL only with keybits 0. */
+
 int drv_pufs_hmac_init(drv_pufs_hash_inst *inst, drv_pufs_inst *dev,
                        pufs_hashtype_t hash, pufs_keytype_t keytype,
                        const uint8_t *key, uint32_t keybits);
@@ -726,6 +774,7 @@ int drv_pufs_hmac_update(drv_pufs_hash_inst *inst, const uint8_t *msg, uint32_t 
 int drv_pufs_hmac_final(drv_pufs_hash_inst *inst, uint8_t *dgst, uint32_t *dlen);
 
 /* ===== CMAC API ===== */
+/* Software keys larger than PUFS_SW_KEY_MAXLEN bytes fail init with EINVAL. */
 int drv_pufs_cmac_init(drv_pufs_cmac_inst *inst, drv_pufs_inst *dev,
                        pufs_skcipher_t cipher, pufs_keytype_t keytype,
                        const uint8_t *key, uint32_t keybits);
@@ -733,6 +782,43 @@ int drv_pufs_cmac_update(drv_pufs_cmac_inst *inst, const uint8_t *msg, uint32_t 
 int drv_pufs_cmac_final(drv_pufs_cmac_inst *inst, uint8_t *dgst, uint32_t *dlen);
 
 /* ===== Symmetric cipher API ===== */
+/*
+ * For hardware keys, pass the slot as PUFS_CIPHER_SLOT(slot). The token
+ * UINT32_MAX represents slot 0 in the HAL only; no valid slot uses it.
+ * Slotless hardware keys (KT_RANDKEY) require NULL.
+ * Software keys larger than PUFS_SW_KEY_MAXLEN bytes fail init with EINVAL.
+ *
+ * A slot above OTPKEY_31 gives PUFS_CIPHER_SLOT_INVALID, which every cipher,
+ * HMAC and CMAC init rejects with EINVAL. It is not NULL, because HMAC and
+ * CMAC read NULL as raw slot 0.
+ */
+#define PUFS_CIPHER_SLOT_INVALID ((uintptr_t)UINT32_MAX - 1)
+
+static inline const uint8_t *PUFS_CIPHER_SLOT(uint32_t slot)
+{
+    if (slot > OTPKEY_31)
+        return (const uint8_t *)PUFS_CIPHER_SLOT_INVALID;
+    return (const uint8_t *)(uintptr_t)(slot == 0 ? UINT32_MAX : slot);
+}
+
+/*
+ * Decode a hardware key argument (PUFS_CIPHER_SLOT() token or raw slot) into
+ * *slot. Returns -1 for anything that is not a slot up to OTPKEY_31,
+ * including PUFS_CIPHER_SLOT_INVALID and real pointers. NULL decodes as
+ * raw slot 0; callers that do not accept raw slots reject NULL first.
+ */
+static inline int pufs_hw_key_slot(const uint8_t *key, uint32_t *slot)
+{
+    uintptr_t v = (uintptr_t)key;
+
+    if (v == UINT32_MAX)
+        v = 0;
+    if (v > OTPKEY_31)
+        return -1;
+    *slot = (uint32_t)v;
+    return 0;
+}
+
 int drv_pufs_cipher_init(drv_pufs_cipher_inst *inst, drv_pufs_inst *dev,
                          pufs_skcipher_t cipher, pufs_skcipher_mode_t mode,
                          int encrypt, pufs_keytype_t keytype,
@@ -745,7 +831,7 @@ int drv_pufs_cipher_ccm_init(drv_pufs_cipher_inst *inst, drv_pufs_inst *dev,
                              const uint8_t *key, uint32_t keybits,
                              const uint8_t *nonce, uint32_t noncelen,
                              uint64_t aadlen, uint64_t inlen, uint32_t taglen);
-/* XTS-specific init (two keys) */
+/* XTS-specific init: keybits is the length of each of the two keys. */
 int drv_pufs_cipher_xts_init(drv_pufs_cipher_inst *inst, drv_pufs_inst *dev,
                              pufs_skcipher_t cipher, int encrypt,
                              pufs_keytype_t keytype1, const uint8_t *key1,
@@ -809,6 +895,8 @@ int drv_pufs_sm2_verify(drv_pufs_inst *dev,
 /* ===== ECC key management API ===== */
 int drv_pufs_ecc_prk_gen(drv_pufs_inst *dev, pufs_ecctype_t ecctype,
                          int is_ephemeral, uint8_t prkslot);
+int drv_pufs_ecc_prk_gen_status(drv_pufs_inst *dev, pufs_ecctype_t ecctype,
+                                int is_ephemeral, uint8_t prkslot);
 int drv_pufs_ecc_puk_gen(drv_pufs_inst *dev, pufs_ecctype_t ecctype,
                          uint8_t prktype, uint8_t prkslot,
                          pufs_ecc_puk_t *puk);

@@ -224,6 +224,11 @@ drv_pufs_rng_read(&dev, random_bytes, 64);
 Supported hash types: `HASH_SHA_224`, `HASH_SHA_256`, `HASH_SHA_384`,
 `HASH_SHA_512`, `HASH_SHA_512_224`, `HASH_SHA_512_256`, `HASH_SM3`.
 
+For software HMAC keys, keys longer than the hash block are replaced by their
+digest (RFC 2104). The 128-byte block algorithms (SHA-384 and all SHA-512
+variants) cannot use 65-128 byte keys as-is: `drv_pufs_hmac_init()` returns
+`-1` with `errno = ENOTSUP`. Keys up to 64 bytes fit directly.
+
 ### CMAC
 
 | Function | Description |
@@ -240,7 +245,7 @@ Supported ciphers: `SK_AES`, `SK_SM4`.
 |----------|-------------|
 | `drv_pufs_cipher_init(...)` | Init generic cipher (ECB/CBC/CFB/OFB/CTR) |
 | `drv_pufs_cipher_ccm_init(...)` | Init CCM with nonce/lengths/tag size |
-| `drv_pufs_cipher_xts_init(...)` | Init XTS with two keys |
+| `drv_pufs_cipher_xts_init(...)` | Init XTS with two keys; `keybits` is the length of each key |
 | `drv_pufs_cipher_update(inst, out, outlen, in, inlen)` | Process data |
 | `drv_pufs_cipher_final(inst, out, outlen, tag, taglen)` | Finalize (+ tag for AEAD) |
 | `drv_pufs_cipher_init_update(inst, dev, ...)` | Compound: init + first update in one ioctl (GCM only) |
@@ -249,6 +254,17 @@ Supported ciphers: `SK_AES`, `SK_SM4`.
 Cipher modes: `MODE_ECB`, `MODE_CBC_CS0`–`MODE_CBC_CS3`, `MODE_CFB`,
 `MODE_OFB`, `MODE_CTR32`/`MODE_CTR64`/`MODE_CTR128`, `MODE_GCM`,
 `MODE_CCM`, `MODE_XTS`.
+
+For a hardware cipher key, pass `PUFS_CIPHER_SLOT(slot)` instead of a software
+key pointer. This also represents slot 0 without overloading `NULL`.
+Hardware keys that do not use a slot (`KT_RANDKEY`) require `NULL`.
+HMAC and CMAC hardware keys also accept `PUFS_CIPHER_SLOT(slot)`, as well as
+the raw slot number cast to a pointer (so `NULL` there means slot 0).
+
+For a slot above `OTPKEY_31`, `PUFS_CIPHER_SLOT()` returns
+`PUFS_CIPHER_SLOT_INVALID`. Cipher, HMAC and CMAC init reject it, and any
+other value that is not a slot, with `EINVAL`. A software key (`KT_SWKEY`)
+may be `NULL` only when `keybits` is 0.
 
 ### Asymmetric — ECDSA
 
@@ -374,7 +390,7 @@ typedef struct {
 | Limitation | Detail |
 |-----------|--------|
 | **KWP key import max** | Plaintext key import via KWP only works for keys ≤ 256 bits. P-384/P-521 private keys cannot be imported. |
-| **SW_KEY_MAXLEN** | Kernel buffer for key I/O is 64 bytes. Keys > 512 bits are silently truncated (affects P-521 = 528 bits). |
+| **SW_KEY_MAXLEN** | Kernel buffer for key import/export is 64 bytes (affects P-521 keys). Software HMAC keys follow the rules in the Hash/HMAC section rather than being truncated. |
 | **DLEN_MAX** | Kernel digest buffer is 64 bytes. Digests > 64 bytes passed to ECDSA verify are truncated, causing false verification failures. |
 | **Single HW instance** | One PUF SE per SoC. All operations serialize on the kernel mutex. |
 | **PRK slots** | Only 3 private key slots (PRK_0–PRK_2). Concurrent ECC operations must coordinate slot usage. |
@@ -387,6 +403,12 @@ The kernel-side driver is at:
 ```
 src/rtsmart/rtsmart/kernel/bsp/maix3/drivers/interdrv/cipher/puf_fw/
 ```
+
+Slotted hardware-key cipher init requires a matching kernel driver that implements
+`PUFS_CIPHER_CAPS` and advertises `PUFS_CIPHER_CAP_HW_SLOT` for the
+`PUFS_CIPHER_SLOT_PRESENT` wire format. The HAL checks this before sending a
+slotted hardware-key request and returns `-1` with `errno = ENOTSUP` on older kernels.
+Software keys and slotless `KT_RANDKEY` do not require the capability.
 
 Sub-modules:
 
@@ -478,8 +500,18 @@ automatically falls back to multi-chunk updates followed by a separate final.
 
 ### Error Codes
 
-HAL functions return `0` on success. On failure, they return the negated
-PUF SE status code (`-ret`). Common values:
+HAL functions return `0` on success. Local key validation can return `-1`
+with `errno` set. Cipher and CMAC init reject software key lengths above the
+64-byte (512-bit) ABI buffer with `EINVAL`, without truncating the key.
+The selected cipher may impose a smaller key length.
+
+Legacy ioctls return both negated PUFS status values and negated POSIX
+errors; their numbers can overlap (for example `E_ECMPROG` and `EBADF`).
+Use `drv_pufs_ecc_prk_gen_status()` or `PUFS_KEY_INOUT_STATUS` for an
+unambiguous result from ECC key generation or key I/O: success is zero,
+hardware statuses are positive (`PUFS_STATUS_ECMPROG`, `PUFS_STATUS_DENY`,
+etc.), and OS failures are negative. These variants require a kernel
+supporting the new commands. Common kernel statuses:
 
 | Status | Meaning |
 |--------|---------|

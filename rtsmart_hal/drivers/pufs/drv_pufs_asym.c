@@ -263,8 +263,8 @@ int drv_pufs_sm2_verify(drv_pufs_inst *dev,
 
 /* ===== ECC key management ===== */
 
-int drv_pufs_ecc_prk_gen(drv_pufs_inst *dev, pufs_ecctype_t ecctype,
-                         int is_ephemeral, uint8_t prkslot)
+static int ecc_prk_gen(drv_pufs_inst *dev, pufs_ecctype_t ecctype,
+                       int is_ephemeral, uint8_t prkslot, unsigned long request)
 {
     int ret;
 
@@ -280,10 +280,22 @@ int drv_pufs_ecc_prk_gen(drv_pufs_inst *dev, pufs_ecctype_t ecctype,
     arg.is_ephemeral = is_ephemeral ? 1 : 0;
     arg.prkslot = prkslot;
 
-    ret = drv_pufs_ioctl(dev->fd, PUFS_ECC_PRK_GEN, &arg);
+    ret = drv_pufs_ioctl(dev->fd, request, &arg);
 
     drv_pufs_dev_unlock(dev);
     return ret;
+}
+
+int drv_pufs_ecc_prk_gen(drv_pufs_inst *dev, pufs_ecctype_t ecctype,
+                         int is_ephemeral, uint8_t prkslot)
+{
+    return ecc_prk_gen(dev, ecctype, is_ephemeral, prkslot, PUFS_ECC_PRK_GEN);
+}
+
+int drv_pufs_ecc_prk_gen_status(drv_pufs_inst *dev, pufs_ecctype_t ecctype,
+                                int is_ephemeral, uint8_t prkslot)
+{
+    return ecc_prk_gen(dev, ecctype, is_ephemeral, prkslot, PUFS_ECC_PRK_GEN_STATUS);
 }
 
 int drv_pufs_ecc_puk_gen(drv_pufs_inst *dev, pufs_ecctype_t ecctype,
@@ -339,6 +351,7 @@ int drv_pufs_ecc_cdh(drv_pufs_inst *dev, pufs_ecctype_t ecctype,
                      uint8_t *out, uint32_t outlen)
 {
     int ret;
+    (void)outlen; /* The ioctl ABI derives the output length from the curve. */
 
     if (!dev || dev->fd < 0 || !puk_e || !out)
         return -1;

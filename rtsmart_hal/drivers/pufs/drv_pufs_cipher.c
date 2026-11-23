@@ -4,11 +4,66 @@
  */
 
 #include <sys/ioctl.h>
+#include <errno.h>
 #include <string.h>
 #include "drv_pufs.h"
 #include "hal_rvv_ops.h"
 
 #define PUFS_FINAL_MAX_OUT_LEN   (2 * PUFS_BC_BLOCK_SIZE)
+
+/* A software key needs bytes for a non-zero length; a hardware key needs a
+ * PUFS_CIPHER_SLOT() token, except KT_RANDKEY, which has no slot. */
+static int check_cipher_key(pufs_keytype_t keytype, const uint8_t *key, uint32_t keybits)
+{
+    uint32_t slot;
+    int bad;
+
+    if (keytype == KT_SWKEY)
+        bad = keybits > PUFS_SW_KEY_MAXLEN * 8U || (key == NULL && keybits != 0);
+    else if (keytype == KT_RANDKEY)
+        bad = key != NULL;
+    else
+        bad = key == NULL || pufs_hw_key_slot(key, &slot) != 0;
+    if (bad) {
+        errno = EINVAL;
+        return -1;
+    }
+    return 0;
+}
+
+static bool uses_cipher_slot(pufs_keytype_t type)
+{
+    return type != KT_SWKEY && type != KT_RANDKEY;
+}
+
+static int check_cipher_slot_abi(drv_pufs_inst *dev)
+{
+    uint32_t caps = 0;
+    int ret = drv_pufs_ioctl(dev->fd, PUFS_CIPHER_CAPS, &caps);
+
+    if (ret == 0 && (caps & PUFS_CIPHER_CAP_HW_SLOT))
+        return 0;
+
+    /* The original driver reports an unknown command as EINVAL. */
+    if (ret == 0 || ret == -EINVAL || ret == -ENOTTY || ret == -ENOSYS)
+        errno = ENOTSUP;
+    else if (errno == 0)
+        errno = EIO;
+    return -1;
+}
+
+static void pack_cipher_key(uint8_t *bytes, pufs_cipher_slot_t *hwkey,
+                            pufs_keytype_t keytype, const uint8_t *key, uint32_t keybits)
+{
+    if (keytype == KT_SWKEY) {
+        uint32_t klen = (keybits + 7U) / 8; /* checked at init */
+        if (key)
+            hal_rvv_memcpy(bytes, key, klen);
+    } else if (keytype != KT_RANDKEY &&
+               pufs_hw_key_slot(key, &hwkey->slot) == 0) { /* checked at init */
+        hwkey->present = PUFS_CIPHER_SLOT_PRESENT;
+    }
+}
 
 /* ===== Generic cipher init (ECB/CBC/CFB/OFB/CTR/GCM) ===== */
 
@@ -19,6 +74,9 @@ int drv_pufs_cipher_init(drv_pufs_cipher_inst *inst, drv_pufs_inst *dev,
                          const uint8_t *iv, uint32_t ivlen)
 {
     if (!inst || !dev || dev->fd < 0)
+        return -1;
+    if (check_cipher_key(keytype, key, keybits) != 0 ||
+        (uses_cipher_slot(keytype) && check_cipher_slot_abi(dev) != 0))
         return -1;
 
     inst->dev = dev;
@@ -39,11 +97,7 @@ int drv_pufs_cipher_init(drv_pufs_cipher_inst *inst, drv_pufs_inst *dev,
         op.keytype = keytype;
         op.keybits = keybits;
 
-        if (keytype == KT_SWKEY && key) {
-            uint32_t klen = (keybits + 7) >> 3;
-            if (klen > PUFS_SW_KEY_MAXLEN) klen = PUFS_SW_KEY_MAXLEN;
-            hal_rvv_memcpy(op.key, key, klen);
-        }
+        pack_cipher_key(op.key, &op.hwkey, keytype, key, keybits);
         if (iv && ivlen > 0) {
             if (ivlen > PUFS_BC_BLOCK_SIZE) ivlen = PUFS_BC_BLOCK_SIZE;
             hal_rvv_memcpy(op.iv, iv, ivlen);
@@ -53,6 +107,7 @@ int drv_pufs_cipher_init(drv_pufs_cipher_inst *inst, drv_pufs_inst *dev,
         int ret = drv_pufs_ioctl(dev->fd, PUFS_SP38A_OP, &op);
         if (ret == 0)
             hal_rvv_memcpy(&inst->ctx.sp38a, &op.ctx, sizeof(inst->ctx.sp38a));
+        hal_rvv_memset(&op, 0, sizeof(op)); /* op carries the software key */
         drv_pufs_dev_unlock(dev);
         return ret;
 
@@ -66,11 +121,7 @@ int drv_pufs_cipher_init(drv_pufs_cipher_inst *inst, drv_pufs_inst *dev,
         op.keytype = keytype;
         op.keybits = keybits;
 
-        if (keytype == KT_SWKEY && key) {
-            uint32_t klen = (keybits + 7) >> 3;
-            if (klen > PUFS_SW_KEY_MAXLEN) klen = PUFS_SW_KEY_MAXLEN;
-            hal_rvv_memcpy(op.key, key, klen);
-        }
+        pack_cipher_key(op.key, &op.hwkey, keytype, key, keybits);
         if (iv && ivlen > 0) {
             if (ivlen > PUFS_BC_BLOCK_SIZE) ivlen = PUFS_BC_BLOCK_SIZE;
             hal_rvv_memcpy(op.iv, iv, ivlen);
@@ -80,6 +131,7 @@ int drv_pufs_cipher_init(drv_pufs_cipher_inst *inst, drv_pufs_inst *dev,
         int ret = drv_pufs_ioctl(dev->fd, PUFS_SP38D_OP, &op);
         if (ret == 0)
             hal_rvv_memcpy(&inst->ctx.sp38d, &op.ctx, sizeof(inst->ctx.sp38d));
+        hal_rvv_memset(&op, 0, sizeof(op)); /* op carries the software key */
         drv_pufs_dev_unlock(dev);
         return ret;
     }
@@ -98,6 +150,9 @@ int drv_pufs_cipher_ccm_init(drv_pufs_cipher_inst *inst, drv_pufs_inst *dev,
                              uint64_t aadlen, uint64_t inlen, uint32_t taglen)
 {
     if (!inst || !dev || dev->fd < 0)
+        return -1;
+    if (check_cipher_key(keytype, key, keybits) != 0 ||
+        (uses_cipher_slot(keytype) && check_cipher_slot_abi(dev) != 0))
         return -1;
 
     inst->dev = dev;
@@ -118,11 +173,7 @@ int drv_pufs_cipher_ccm_init(drv_pufs_cipher_inst *inst, drv_pufs_inst *dev,
     op.ccm_inlen = inlen;
     op.taglen = taglen;
 
-    if (keytype == KT_SWKEY && key) {
-        uint32_t klen = (keybits + 7) >> 3;
-        if (klen > PUFS_SW_KEY_MAXLEN) klen = PUFS_SW_KEY_MAXLEN;
-        hal_rvv_memcpy(op.key, key, klen);
-    }
+    pack_cipher_key(op.key, &op.hwkey, keytype, key, keybits);
     if (nonce && noncelen > 0) {
         if (noncelen > PUFS_BC_BLOCK_SIZE) noncelen = PUFS_BC_BLOCK_SIZE;
         hal_rvv_memcpy(op.nonce, nonce, noncelen);
@@ -132,6 +183,7 @@ int drv_pufs_cipher_ccm_init(drv_pufs_cipher_inst *inst, drv_pufs_inst *dev,
     int ret = drv_pufs_ioctl(dev->fd, PUFS_SP38C_OP, &op);
     if (ret == 0)
         hal_rvv_memcpy(&inst->ctx.sp38c, &op.ctx, sizeof(inst->ctx.sp38c));
+    hal_rvv_memset(&op, 0, sizeof(op)); /* op carries the software key */
     drv_pufs_dev_unlock(dev);
     return ret;
 }
@@ -146,6 +198,10 @@ int drv_pufs_cipher_xts_init(drv_pufs_cipher_inst *inst, drv_pufs_inst *dev,
                              const uint8_t *iv, uint32_t ivlen)
 {
     if (!inst || !dev || dev->fd < 0)
+        return -1;
+    if (check_cipher_key(keytype1, key1, keybits) != 0 ||
+        check_cipher_key(keytype2, key2, keybits) != 0 ||
+        ((uses_cipher_slot(keytype1) || uses_cipher_slot(keytype2)) && check_cipher_slot_abi(dev) != 0))
         return -1;
 
     inst->dev = dev;
@@ -164,16 +220,8 @@ int drv_pufs_cipher_xts_init(drv_pufs_cipher_inst *inst, drv_pufs_inst *dev,
     op.keytype2 = keytype2;
     op.keybits = keybits;
 
-    if (keytype1 == KT_SWKEY && key1) {
-        uint32_t klen = (keybits + 7) >> 3;
-        if (klen > PUFS_SW_KEY_MAXLEN) klen = PUFS_SW_KEY_MAXLEN;
-        hal_rvv_memcpy(op.key1, key1, klen);
-    }
-    if (keytype2 == KT_SWKEY && key2) {
-        uint32_t klen = (keybits + 7) >> 3;
-        if (klen > PUFS_SW_KEY_MAXLEN) klen = PUFS_SW_KEY_MAXLEN;
-        hal_rvv_memcpy(op.key2, key2, klen);
-    }
+    pack_cipher_key(op.key1, &op.hwkey1, keytype1, key1, keybits);
+    pack_cipher_key(op.key2, &op.hwkey2, keytype2, key2, keybits);
     if (iv && ivlen > 0) {
         if (ivlen > PUFS_BC_BLOCK_SIZE) ivlen = PUFS_BC_BLOCK_SIZE;
         hal_rvv_memcpy(op.iv, iv, ivlen);
@@ -183,6 +231,7 @@ int drv_pufs_cipher_xts_init(drv_pufs_cipher_inst *inst, drv_pufs_inst *dev,
     int ret = drv_pufs_ioctl(dev->fd, PUFS_SP38E_OP, &op);
     if (ret == 0)
         hal_rvv_memcpy(&inst->ctx.sp38e, &op.ctx, sizeof(inst->ctx.sp38e));
+    hal_rvv_memset(&op, 0, sizeof(op)); /* op carries the software key */
     drv_pufs_dev_unlock(dev);
     return ret;
 }
@@ -234,6 +283,7 @@ int drv_pufs_cipher_update(drv_pufs_cipher_inst *inst,
         }
 
         hal_rvv_memcpy(&inst->ctx.sp38a, &op.ctx, sizeof(inst->ctx.sp38a));
+        hal_rvv_memset(&op, 0, sizeof(op)); /* op carries the software key */
     } else if (mode == MODE_GCM) {
         pufs_sp38d_op_t op;
         hal_rvv_memset(&op, 0, sizeof(op));
@@ -257,6 +307,7 @@ int drv_pufs_cipher_update(drv_pufs_cipher_inst *inst,
         }
 
         hal_rvv_memcpy(&inst->ctx.sp38d, &op.ctx, sizeof(inst->ctx.sp38d));
+        hal_rvv_memset(&op, 0, sizeof(op)); /* op carries the software key */
     } else if (mode == MODE_CCM) {
         pufs_sp38c_op_t op;
         hal_rvv_memset(&op, 0, sizeof(op));
@@ -280,6 +331,7 @@ int drv_pufs_cipher_update(drv_pufs_cipher_inst *inst,
         }
 
         hal_rvv_memcpy(&inst->ctx.sp38c, &op.ctx, sizeof(inst->ctx.sp38c));
+        hal_rvv_memset(&op, 0, sizeof(op)); /* op carries the software key */
     } else if (mode == MODE_XTS) {
         pufs_sp38e_op_t op;
         hal_rvv_memset(&op, 0, sizeof(op));
@@ -303,6 +355,7 @@ int drv_pufs_cipher_update(drv_pufs_cipher_inst *inst,
         }
 
         hal_rvv_memcpy(&inst->ctx.sp38e, &op.ctx, sizeof(inst->ctx.sp38e));
+        hal_rvv_memset(&op, 0, sizeof(op)); /* op carries the software key */
     } else {
         ret = -1;
     }
@@ -339,6 +392,7 @@ int drv_pufs_cipher_final(drv_pufs_cipher_inst *inst,
         if (ret == 0) {
             if (outlen) *outlen = op.outlen;
         }
+        hal_rvv_memset(&op, 0, sizeof(op)); /* op carries the software key */
     } else if (mode == MODE_GCM) {
         pufs_sp38d_op_t op;
         hal_rvv_memset(&op, 0, sizeof(op));
@@ -352,6 +406,7 @@ int drv_pufs_cipher_final(drv_pufs_cipher_inst *inst,
         if (ret == 0) {
             if (outlen) *outlen = op.outlen;
         }
+        hal_rvv_memset(&op, 0, sizeof(op)); /* op carries the software key */
     } else if (mode == MODE_CCM) {
         pufs_sp38c_op_t op;
         hal_rvv_memset(&op, 0, sizeof(op));
@@ -364,6 +419,7 @@ int drv_pufs_cipher_final(drv_pufs_cipher_inst *inst,
         if (ret == 0) {
             if (outlen) *outlen = op.outlen;
         }
+        hal_rvv_memset(&op, 0, sizeof(op)); /* op carries the software key */
     } else if (mode == MODE_XTS) {
         pufs_sp38e_op_t op;
         hal_rvv_memset(&op, 0, sizeof(op));
@@ -375,6 +431,7 @@ int drv_pufs_cipher_final(drv_pufs_cipher_inst *inst,
         if (ret == 0) {
             if (outlen) *outlen = op.outlen;
         }
+        hal_rvv_memset(&op, 0, sizeof(op)); /* op carries the software key */
     } else {
         goto fail;
     }
@@ -408,6 +465,9 @@ int drv_pufs_cipher_init_update(drv_pufs_cipher_inst *inst, drv_pufs_inst *dev,
 
     if (mode != MODE_GCM)
         return -1; /* Only GCM supported for compound init */
+    if (check_cipher_key(keytype, key, keybits) != 0 ||
+        (uses_cipher_slot(keytype) && check_cipher_slot_abi(dev) != 0))
+        return -1;
 
     if (drv_pufs_dev_lock(dev) != 0)
         return -1;
@@ -420,11 +480,7 @@ int drv_pufs_cipher_init_update(drv_pufs_cipher_inst *inst, drv_pufs_inst *dev,
     op.keytype = keytype;
     op.keybits = keybits;
 
-    if (keytype == KT_SWKEY && key) {
-        uint32_t klen = (keybits + 7) >> 3;
-        if (klen > PUFS_SW_KEY_MAXLEN) klen = PUFS_SW_KEY_MAXLEN;
-        hal_rvv_memcpy(op.key, key, klen);
-    }
+    pack_cipher_key(op.key, &op.hwkey, keytype, key, keybits);
     if (iv && ivlen > 0) {
         if (ivlen > PUFS_BC_BLOCK_SIZE) ivlen = PUFS_BC_BLOCK_SIZE;
         hal_rvv_memcpy(op.iv, iv, ivlen);
@@ -441,6 +497,7 @@ int drv_pufs_cipher_init_update(drv_pufs_cipher_inst *inst, drv_pufs_inst *dev,
         if (outlen) *outlen = op.outlen;
     }
 
+    hal_rvv_memset(&op, 0, sizeof(op)); /* op carries the software key */
     drv_pufs_dev_unlock(dev);
     return ret;
 }
@@ -513,6 +570,7 @@ int drv_pufs_cipher_update_final(drv_pufs_cipher_inst *inst,
 
 done:
     if (outlen) *outlen = total_out;
+    hal_rvv_memset(&op, 0, sizeof(op)); /* op carries the software key */
     drv_pufs_dev_unlock(inst->dev);
     return ret;
 }
