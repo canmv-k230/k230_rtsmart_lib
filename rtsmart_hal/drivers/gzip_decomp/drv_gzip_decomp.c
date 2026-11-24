@@ -348,6 +348,11 @@ int drv_gzip_decomp_gunzip_phys(drv_gzip_decomp_inst_t *inst,
 
     ret = ioctl(inst->fd, RT_GZIP_DECOMP_GUNZIP, &args);
     if (ret != 0) {
+        /* -EBUSY means another SDMA user had channel 0 or 1: try again. */
+        if (ret == -1)
+            ret = -errno;
+        else if (ret > 0)
+            ret = -EIO;
         printf("[hal_gzip_decomp]: gunzip ioctl failed: %d\n", ret);
         return ret;
     }
