@@ -13,6 +13,8 @@ ifneq ($(strip $(subdirs-y)),)
 $(subdirs-y):
 	@echo "[BUILD] rtsmart libs hal $@"
 	@$(MAKE) -C $@ all
+
+components: drivers
 endif
 
 clean:

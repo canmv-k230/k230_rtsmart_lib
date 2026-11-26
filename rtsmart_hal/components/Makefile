@@ -15,6 +15,8 @@ ifneq ($(strip $(subdirs-y)),)
 $(subdirs-y):
 	@echo "[BUILD] rtsmart libs hal $@"
 	@$(MAKE) -C $@ all
+
+modem: netmgmt
 endif
 
 clean:

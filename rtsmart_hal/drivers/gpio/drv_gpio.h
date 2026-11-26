@@ -51,6 +51,8 @@ typedef enum _gpio_drive_mode {
 
 typedef enum _gpio_pin_value { GPIO_PV_LOW, GPIO_PV_HIGH } gpio_pin_value_t;
 
+#define GPIO_PV_INVALID ((gpio_pin_value_t)-1)
+
 typedef void (*gpio_irq_callback)(void* args);
 
 typedef struct _drv_gpio_inst {
@@ -70,7 +72,10 @@ typedef struct _drv_gpio_inst {
 int  drv_gpio_inst_create(int pin, drv_gpio_inst_t** inst);
 void drv_gpio_inst_destroy(drv_gpio_inst_t** inst);
 
-int              drv_gpio_value_set(drv_gpio_inst_t* inst, gpio_pin_value_t val);
+/* Returns 0 on success and -1 for invalid arguments or I/O errors. */
+int drv_gpio_value_set(drv_gpio_inst_t* inst, gpio_pin_value_t val);
+
+/* Returns GPIO_PV_INVALID for invalid arguments or I/O errors. */
 gpio_pin_value_t drv_gpio_value_get(drv_gpio_inst_t* inst);
 
 int               drv_gpio_mode_set(drv_gpio_inst_t* inst, gpio_drive_mode_t mode);
@@ -97,8 +102,8 @@ static inline int drv_gpio_toggle(drv_gpio_inst_t* inst)
         return -1;
     }
 
-    if ((-1) == inst->curr_val) {
-        inst->curr_val = (gpio_pin_value_t)0;
+    if (GPIO_PV_INVALID == inst->curr_val) {
+        inst->curr_val = GPIO_PV_LOW;
     }
     return drv_gpio_value_set(inst, (gpio_pin_value_t)(1 - inst->curr_val));
 }

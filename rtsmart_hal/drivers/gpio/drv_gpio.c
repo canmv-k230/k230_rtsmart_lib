@@ -181,7 +181,7 @@ int drv_gpio_inst_create(int pin, drv_gpio_inst_t** inst)
 
     (*inst)->base          = (void*)&gpio_inst_type;
     (*inst)->pin           = pin;
-    (*inst)->curr_val      = -1;
+    (*inst)->curr_val      = GPIO_PV_INVALID;
     (*inst)->curr_mode     = GPIO_DM_MAX;
     (*inst)->curr_irq_mode = GPIO_PE_MAX;
     (*inst)->irq_args      = NULL;
@@ -214,13 +214,15 @@ void drv_gpio_inst_destroy(drv_gpio_inst_t** inst)
 
 int drv_gpio_value_set(drv_gpio_inst_t* inst, gpio_pin_value_t val)
 {
-    uint8_t value = val;
+    uint8_t value;
     int     ret   = -1;
     int     gpio_not_open = 0;
 
-    if (NULL == inst) {
+    if ((NULL == inst) || ((GPIO_PV_LOW != val) && (GPIO_PV_HIGH != val))) {
         return -1;
     }
+
+    value = (uint8_t)val;
 
     pthread_mutex_lock(&gpio_lock);
     if (0x00 > gpio_fd) {
@@ -261,33 +263,39 @@ gpio_pin_value_t drv_gpio_value_get(drv_gpio_inst_t* inst)
     uint8_t value = 0;
 
     if (NULL == inst) {
-        return GPIO_PV_LOW;
+        return GPIO_PV_INVALID;
     }
 
     pthread_mutex_lock(&gpio_lock);
     if (0x00 > gpio_fd) {
         pthread_mutex_unlock(&gpio_lock);
         printf("[hal_gpio]: gpio not open\n");
-        return -1;
+        return GPIO_PV_INVALID;
     }
 
     if ((off_t)inst->pin != lseek(gpio_fd, inst->pin, SEEK_SET)) {
         pthread_mutex_unlock(&gpio_lock);
         printf("[hal_gpio]: get pin%d failed\n", inst->pin);
-        return -1;
+        return GPIO_PV_INVALID;
     }
 
     if (0x01 != read(gpio_fd, &value, 1)) {
         pthread_mutex_unlock(&gpio_lock);
         printf("[hal_gpio]: get pin%d failed\n", inst->pin);
-        return -1;
+        return GPIO_PV_INVALID;
     }
 
-    inst->curr_val = value;
+    if ((value != (uint8_t)GPIO_PV_LOW) && (value != (uint8_t)GPIO_PV_HIGH)) {
+        pthread_mutex_unlock(&gpio_lock);
+        printf("[hal_gpio]: get pin%d returned invalid value %u\n", inst->pin, (unsigned int)value);
+        return GPIO_PV_INVALID;
+    }
+
+    inst->curr_val = (gpio_pin_value_t)value;
 
     pthread_mutex_unlock(&gpio_lock);
 
-    return value;
+    return (gpio_pin_value_t)value;
 }
 
 int drv_gpio_mode_set(drv_gpio_inst_t* inst, gpio_drive_mode_t mode)
