@@ -28,7 +28,7 @@ CFLAGS   += -I$(SDK_RTSMART_SRC_DIR)/mpp/include
 CFLAGS   += -I$(SDK_RTSMART_SRC_DIR)/mpp/include/comm
 CFLAGS   += -Wall -Wextra -ffunction-sections -fdata-sections
 
-.PHONY: all clean distclean
+.PHONY: all clean distclean $(LIB)
 
 # 'all' now ensures the library is built and headers are synchronized
 all: $(LIB) $(HEADER_TARGETS)
@@ -42,12 +42,15 @@ $(RTSMART_HAL_INC_INSTALL_PATH)/%.h: %.h | $(RTSMART_HAL_INC_INSTALL_PATH)
 # Rule to archive the library directly into the target folder
 $(LIB): $(OBJS) | $(RTSMART_HAL_LIB_INSTALL_PATH)
 	@$(ECHO) "AR $@"
+	$(Q)rm -f $@
 	$(Q)$(AR) rcs $@ $^
 
 # Compilation rule for object files
 $(BUILD)/%.o: %.c | $(OBJ_DIRS)
 	@$(ECHO) [CC] $<
 	$(Q)$(CC) $(CFLAGS) -MD -MP -MF $(@:.o=.d) -c $< -o $@
+
+$(OBJS): $(SDK_SRC_ROOT_DIR)/.config
 
 # Automatic directory creation
 $(OBJ_DIRS):

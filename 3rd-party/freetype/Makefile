@@ -82,12 +82,13 @@ DEPS  := $(OBJS:.o=.o.d)
 
 OBJ_DIRS := $(sort $(dir $(OBJS) $(LIB)))
 
-.PHONY: all
+.PHONY: all $(LIB)
 all: $(LIB)
 	@$(ECHO) [BUILD] libs 3rd-party $(DIR) done.
 
 $(LIB): $(OBJS) | $(OBJ_DIRS)
 	@echo [LD] $@
+	$(Q)rm -f $@
 	@$(AR) rcs $@ $^
 
 $(COBJS) : $(BUILD)/%.o : %.c | $(OBJ_DIRS)
@@ -111,5 +112,7 @@ HEADER_FILES := freetype_wrap.h
 HEADER_INSTALL := $(RTSMART_3RD_PARTY_INC_INSTALL_PATH)/freetype
 
 include $(SDK_RTSMART_SRC_DIR)/libs/mk/tools_install_header.mk
+
+$(OBJS): $(SDK_SRC_ROOT_DIR)/.config
 
 -include $(DEPS)

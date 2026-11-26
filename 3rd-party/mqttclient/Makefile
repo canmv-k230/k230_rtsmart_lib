@@ -92,7 +92,7 @@ example_dirs += ali baidu onenet
 
 PREPARE_STAMP := $(BUILD)/.prepare_done
 
-.PHONY: all
+.PHONY: all $(LIB)
 all: check_path $(PREPARE_STAMP) $(LIB) build_example
 	@$(ECHO) [BUILD] libs 3rd-party $(DIR) done.
 
@@ -129,6 +129,7 @@ endif
 
 $(LIB): $(OBJS) | $(OBJ_DIRS)
 	@echo [LD] $@
+	$(Q)rm -f $@
 	$(Q)$(AR) rcs $@ $^
 
 $(COBJS) : $(BUILD)/%.o : %.c | $(OBJ_DIRS)
@@ -163,5 +164,7 @@ check_path:
 $(OBJ_DIRS):
 	@echo [MKDIR] $@
 	@$(MKDIR) -p $@
+
+$(OBJS): $(SDK_SRC_ROOT_DIR)/.config
 
 -include $(DEPS)

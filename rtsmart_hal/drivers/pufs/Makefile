@@ -21,7 +21,7 @@ CFLAGS   += -I$(SDK_SRC_ROOT_DIR)/src/rtsmart/mpp/include/comm
 CFLAGS   += -I$(SDK_SRC_ROOT_DIR)/src/rtsmart/mpp/userapps/api
 CFLAGS   += -Wall -Wextra -ffunction-sections -fdata-sections
 
-.PHONY: all clean distclean .FORCE
+.PHONY: all clean distclean $(LIB)
 
 all: $(LIB) $(HEADER_TARGETS)
 	@$(ECHO) [BUILD] libs rtsmart hal drivers $(DIR) done.
@@ -30,10 +30,9 @@ $(RTSMART_HAL_INC_INSTALL_PATH)/%.h: %.h | $(RTSMART_HAL_INC_INSTALL_PATH)
 	@$(ECHO) "[CP] $< -> $@"
 	$(Q)$(CP) $< $@
 
-.FORCE:
-
-$(LIB): $(OBJS) .FORCE | $(RTSMART_HAL_LIB_INSTALL_PATH)
+$(LIB): $(OBJS) | $(RTSMART_HAL_LIB_INSTALL_PATH)
 	@$(ECHO) "AR $@"
+	$(Q)rm -f $@
 	$(Q)$(AR) rcs $@ $(OBJS)
 
 $(BUILD)/%.o: %.c | $(OBJ_DIRS)
@@ -48,5 +47,7 @@ clean:
 
 distclean: clean
 	$(Q)$(RM) $(LIB)
+
+$(OBJS): $(SDK_SRC_ROOT_DIR)/.config
 
 -include $(DEPS)

@@ -47,7 +47,7 @@ CFLAGS += -std=gnu99 -fopenmp -march=rv64imafdcv -mabi=lp64d -mcmodel=medany -Os
 COBJS := $(patsubst %, $(BUILD)/%, $(CFILES:.c=.o))
 CDEPS := $(patsubst %, $(BUILD)/%, $(CFILES:.c=.o.d))
 
-.PHONY: all clean build_inc_dir check_path
+.PHONY: all clean build_inc_dir check_path $(LIB)
 
 all: check_path build_inc_dir $(LIB)
 	@echo "Make tuya-iot-core-sdk done."
@@ -60,6 +60,7 @@ build_inc_dir:
 
 $(LIB): $(COBJS)
 	@echo [LD] $@
+	$(Q)rm -f $@
 	$(Q)$(AR) rcs $@ $^
 
 $(COBJS): $(BUILD)/%.o : %.c
@@ -94,5 +95,7 @@ $(COBJS): | $(OBJ_DIRS)
 $(OBJ_DIRS):
 	@echo [MKDIR] $@
 	@$(MKDIR) -p $@
+
+$(COBJS): $(SDK_SRC_ROOT_DIR)/.config
 
 -include $(CDEPS)

@@ -47,7 +47,7 @@ CFLAGS += -Wno-maybe-uninitialized -Wno-pointer-arith -Wno-unused-but-set-variab
 CFLAGS += -Wno-format -Wno-sign-compare -Wno-old-style-declaration
 CFLAGS += -Wno-unused-parameter -Wno-implicit-fallthrough
 
-.PHONY: all clean distclean check-source
+.PHONY: all clean distclean check-source $(LIB)
 
 all: check-source $(LIB) install-headers
 	@$(ECHO) [BUILD] libs 3rd-party nimble done.
@@ -89,5 +89,7 @@ HEADER_DIRS := \
 HEADER_INSTALL := $(RTSMART_3RD_PARTY_INC_INSTALL_PATH)/nimble
 
 include $(SDK_RTSMART_SRC_DIR)/libs/mk/tools_install_header.mk
+
+$(OBJS): $(SDK_SRC_ROOT_DIR)/.config
 
 -include $(DEPS)

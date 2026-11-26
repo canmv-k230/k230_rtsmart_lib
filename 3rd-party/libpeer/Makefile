@@ -96,7 +96,7 @@ DEPS    := $(OBJS:.o=.o.d)
 OBJ_DIRS := $(sort $(dir $(OBJS) $(LIB)))
 
 # --- 3rd-party sub-library build ---
-.PHONY: sub-libs sub-libs-clean
+.PHONY: all clean sub-libs sub-libs-clean $(LIB)
 sub-libs:
 	@$(MAKE) -C 3rd-party all
 
@@ -104,12 +104,12 @@ sub-libs-clean:
 	@$(MAKE) -C 3rd-party clean
 
 # --- main build ---
-.PHONY: all
 all: sub-libs $(LIB)
 	@$(ECHO) [BUILD] libs 3rd-party $(DIR) done.
 
 $(LIB): $(OBJS) | $(OBJ_DIRS)
 	@echo [LD] $@
+	$(Q)rm -f $@
 	$(Q)$(AR) rcs $@ $(OBJS)
 
 $(COBJS) : $(BUILD)/%.o : %.c | $(OBJ_DIRS)
@@ -120,7 +120,6 @@ $(CXXOBJS) : $(BUILD)/%.o : %.cpp | $(OBJ_DIRS)
 	@echo [CXX] $<
 	$(Q)$(CXX) $(CXXFLAGS) -MD -MP -MF $@.d -c $< -o $@
 
-.PHONY: clean
 clean: sub-libs-clean
 	@rm -rf $(LIB) $(OBJS) $(DEPS) $(LIB_DIR)
 
@@ -133,5 +132,7 @@ HEADER_FILES := src/peer.h src/peer_connection.h src/peer_signaling.h
 HEADER_INSTALL := $(RTSMART_3RD_PARTY_INC_INSTALL_PATH)/libpeer
 
 include $(SDK_RTSMART_SRC_DIR)/libs/mk/tools_install_header.mk
+
+$(OBJS): $(SDK_SRC_ROOT_DIR)/.config
 
 -include $(DEPS)

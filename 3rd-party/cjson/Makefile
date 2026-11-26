@@ -29,12 +29,13 @@ DEPS    := $(OBJS:.o=.o.d)
 
 OBJ_DIRS := $(sort $(dir $(OBJS) $(LIB)))
 
-.PHONY: all
+.PHONY: all $(LIB)
 all: $(LIB)
 	@$(ECHO) [BUILD] libs 3rd-party $(DIR) done.
 
 $(LIB): $(OBJS) | $(OBJ_DIRS)
 	@echo [LD] $@
+	$(Q)rm -f $@
 	$(Q)$(AR) rcs $@ $(OBJS)
 
 # Fix: Static Pattern Rule for C
@@ -62,4 +63,6 @@ HEADER_INSTALL := $(RTSMART_3RD_PARTY_INC_INSTALL_PATH)/cJSON
 include $(SDK_RTSMART_SRC_DIR)/libs/mk/tools_install_header.mk
 
 # Include dependencies if they exist
+$(OBJS): $(SDK_SRC_ROOT_DIR)/.config
+
 -include $(DEPS)

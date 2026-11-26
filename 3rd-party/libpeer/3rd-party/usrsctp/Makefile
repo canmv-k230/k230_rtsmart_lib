@@ -59,11 +59,12 @@ OBJS    := $(COBJS)
 DEPS    := $(OBJS:.o=.o.d)
 OBJ_DIRS := $(sort $(dir $(OBJS)) $(LIB_DIR))
 
-.PHONY: all
+.PHONY: all $(LIB_DIR)/libusrsctp.a
 all: $(LIB_DIR)/libusrsctp.a
 
 $(LIB_DIR)/libusrsctp.a: $(OBJS) | $(OBJ_DIRS)
 	@echo [LD] $@
+	$(Q)rm -f $@
 	$(Q)$(AR) rcs $@ $(OBJS)
 
 $(COBJS) : $(BUILD)/%.o : %.c | $(OBJ_DIRS)
@@ -76,5 +77,7 @@ clean:
 
 $(OBJ_DIRS):
 	@$(MKDIR) -p $@
+
+$(OBJS): $(SDK_SRC_ROOT_DIR)/.config
 
 -include $(DEPS)

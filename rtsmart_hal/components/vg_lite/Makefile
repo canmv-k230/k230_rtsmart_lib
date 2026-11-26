@@ -16,7 +16,7 @@ CFLAGS += -I.
 CFLAGS += -Wall -Wextra -ffunction-sections -fdata-sections
 CFLAGS += -Wno-multichar -Wno-unused-result -Wno-unused-variable -Wno-format
 
-.PHONY: all clean distclean
+.PHONY: all clean distclean $(LIB)
 
 all: $(LIB) $(HEADER_TARGETS)
 	@$(ECHO) [BUILD] libs rtsmart hal components $(DIR) done.
@@ -42,5 +42,7 @@ clean:
 
 distclean: clean
 	$(Q)$(RM) -f $(LIB) $(HEADER_TARGETS)
+
+$(OBJS): $(SDK_SRC_ROOT_DIR)/.config
 
 -include $(DEPS)

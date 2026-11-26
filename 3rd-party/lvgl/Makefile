@@ -81,7 +81,7 @@ DEPS    := $(OBJS:.o=.o.d)
 
 OBJ_DIRS := $(sort $(dir $(OBJS) $(LIB)))
 
-.PHONY: all
+.PHONY: all $(LIB)
 ifeq ($(LVGL_BUILD_FROM_STAGE),1)
 all: $(LIB)
 	@$(ECHO) [BUILD] libs 3rd-party $(DIR) done.
@@ -134,5 +134,7 @@ $(OBJ_DIRS):
 
 $(LVGL_PATCH_BUILD_DIR):
 	@$(MKDIR) -p $@
+
+$(OBJS): $(SDK_SRC_ROOT_DIR)/.config
 
 -include $(DEPS)

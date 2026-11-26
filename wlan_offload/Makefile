@@ -14,7 +14,7 @@ CFLAGS := -std=gnu99 -march=rv64imafdcv -mabi=lp64d -mcmodel=medany -Os
 CFLAGS += -Wall -Wextra -Werror -ffunction-sections -fdata-sections
 CFLAGS += -Iinclude -Isrc
 
-.PHONY: all clean distclean
+.PHONY: all clean distclean $(LIB)
 
 all: $(LIB) $(HEADER)
 	@$(ECHO) [BUILD] libs wlan_offload done.
@@ -25,6 +25,7 @@ $(OBJ): $(SRC) | $(BUILD)
 
 $(LIB): $(OBJ) | $(LIB_DIR)
 	@$(ECHO) [AR] $@
+	$(Q)rm -f $@
 	$(Q)$(AR) rcs $@ $^
 
 $(HEADER): include/wlan_offload_client.h | $(INC_DIR)
@@ -38,5 +39,7 @@ clean:
 	$(Q)$(RM) -rf $(BUILD)
 
 distclean: clean
+
+$(OBJ): $(SDK_SRC_ROOT_DIR)/.config
 
 -include $(DEP)

@@ -25,7 +25,7 @@ CFLAGS   := -std=gnu99 -fopenmp -march=rv64imafdcv -mabi=lp64d -mcmodel=medany -
 CFLAGS   += -I. -I$(SDK_SRC_ROOT_DIR)/include -I../fpioa -I$(SDK_RTSMART_SRC_DIR)/libs/rtsmart_hal/components/canmv_misc
 CFLAGS   += -Wall -Wextra -ffunction-sections -fdata-sections
 
-.PHONY: all clean distclean
+.PHONY: all clean distclean $(LIB)
 
 # 'all' now ensures the library is built and headers are synchronized
 all: $(LIB) $(HEADER_TARGETS)
@@ -39,6 +39,7 @@ $(RTSMART_HAL_INC_INSTALL_PATH)/%.h: %.h | $(RTSMART_HAL_INC_INSTALL_PATH)
 # Rule to archive the library directly into the target folder
 $(LIB): $(OBJS) | $(RTSMART_HAL_LIB_INSTALL_PATH)
 	@$(ECHO) "AR $@"
+	$(Q)rm -f $@
 	$(Q)$(AR) rcs $@ $^
 
 # Compilation rule for object files
@@ -56,5 +57,7 @@ clean:
 
 distclean: clean
 	$(Q)$(RM) $(LIB)
+
+$(OBJS): $(SDK_SRC_ROOT_DIR)/.config
 
 -include $(DEPS)
