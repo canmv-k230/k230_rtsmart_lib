@@ -1,12 +1,16 @@
 include ../../mkenv.mk
 
-subdirs-y := canmv_misc netmgmt modem k230_syscalls k230_ota
+subdirs-y := canmv_misc netmgmt modem k230_syscalls
 
+subdirs-$(CONFIG_ENABLE_OTA) += k230_ota
 subdirs-$(CONFIG_RTSMART_HAL_ENABLE_VG_LITE) += vg_lite
 
 .PHONY: all clean distclean
 
 all: $(subdirs-y)
+ifneq ($(CONFIG_ENABLE_OTA),y)
+	@$(RM) -f $(RTSMART_HAL_LIB_INSTALL_PATH)/libk230_ota.a $(RTSMART_HAL_INC_INSTALL_PATH)/k230_ota.h
+endif
 	@$(ECHO) [BUILD] libs rtsmart hal components done.
 
 ifneq ($(strip $(subdirs-y)),)
