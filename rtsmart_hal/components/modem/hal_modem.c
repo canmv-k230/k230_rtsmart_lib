@@ -40,7 +40,7 @@
 
 #define MODEM_LOG(fmt, ...) printf("[modem] " fmt "\n", ##__VA_ARGS__)
 
-#define MODEM_DEF_REQ_READY_GPIO  26
+#define MODEM_DEF_REQ_READY_GPIO  59
 #define MODEM_DEF_WAKE_TIMEOUT_MS 60000
 #define MODEM_DEF_AT_DEV          "/dev/ttyUSB2"
 #define MODEM_DEF_DIAL_CMD        "AT+MDIALUP=1,1"
@@ -49,6 +49,8 @@
 #define MODEM_WAKE_SRC_LEN        64   /* PMU wake-source name buffer */
 
 #define AT_BUF_SIZE 512
+#define AT_OPEN_RETRY_MS 100
+#define AT_OPEN_WARN_MS  5000
 
 static struct {
     int              inited;      /* modem_init() done */
@@ -142,6 +144,8 @@ static void *at_reader_fn(void *arg)
 {
     char chunk[128];
     int  n;
+    int open_wait_ms = 0;
+    int next_warn_ms = AT_OPEN_WARN_MS;
 
     (void)arg;
     while (g_modem.at_run) {
@@ -153,9 +157,17 @@ static void *at_reader_fn(void *arg)
             int fd = open(g_modem.cfg.at_dev, O_RDWR);
 
             if (fd < 0) {
-                sleep_ms(100);
+                open_wait_ms += AT_OPEN_RETRY_MS;
+                if (open_wait_ms >= next_warn_ms) {   /* warn at first crossing, then every AT_OPEN_WARN_MS */
+                    MODEM_LOG("still unable to open %s after %d ms: errno=%d; retrying",
+                              g_modem.cfg.at_dev, open_wait_ms, errno);
+                    next_warn_ms += AT_OPEN_WARN_MS;
+                }
+                sleep_ms(AT_OPEN_RETRY_MS);
                 continue;
             }
+            open_wait_ms = 0;
+            next_warn_ms = AT_OPEN_WARN_MS;
             fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
             pthread_mutex_lock(&g_modem.at_fd_lock);
             g_modem.at_fd = fd;

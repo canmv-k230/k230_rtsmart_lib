@@ -32,7 +32,7 @@ extern "C" {
 #endif
 
 typedef struct {
-    int         req_ready_gpio;   /* REQ_READY output pin; default 26 */
+    int         req_ready_gpio;   /* REQ_READY output pin; default 59 */
     int         wake_timeout_ms;  /* budget to reach online, ms; default 60000 */
     const char *at_dev;           /* AT port node; default "/dev/ttyUSB2" */
     const char *dial_cmd;         /* dial command; default "AT+MDIALUP=1,1" */
