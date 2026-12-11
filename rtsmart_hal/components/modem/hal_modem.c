@@ -48,6 +48,22 @@
 #define MODEM_POLL_MS             10
 #define MODEM_WAKE_SRC_LEN        64   /* PMU wake-source name buffer */
 
+/*
+ * Light-controlled IR illuminator (trail-camera day/night switch). The CDS
+ * photocell on GPIO7 reads low when it's dark; we then drive RLED on GPIO12
+ * high to enable the IR-LED board, and low again in daylight.
+ *
+ * Polled on a dedicated thread, NOT a GPIO IRQ: drv_gpio IRQs are delivered via
+ * a POSIX signal and the callback runs in signal context, while
+ * drv_gpio_value_get/set take a process-wide mutex -> a CDS edge landing on a
+ * thread that already holds that mutex (e.g. req_ready_set during wake) would
+ * deadlock. A 200 ms poll is negligible next to the 4G/network load.
+ */
+#define MODEM_CDS_GPIO           7    /* photocell input; low = dark */
+#define MODEM_RLED_GPIO          12   /* IR-LED board enable; high = IR on */
+#define IRLED_POLL_MS            200
+#define IRLED_DEBOUNCE_SAMPLES   3    /* consecutive stable reads before toggling */
+
 #define AT_BUF_SIZE 512
 #define AT_OPEN_RETRY_MS 100
 #define AT_OPEN_WARN_MS  5000
@@ -57,6 +73,14 @@ static struct {
     modem_cfg_t      cfg;         /* effective config (defaults + overrides) */
     drv_gpio_inst_t *req_ready;   /* REQ_READY output pin handle */
     drv_pmu_inst_t  *pmu;         /* PMU handle (shutdown / wake source) */
+
+    /* Light-controlled IR illuminator (CDS -> RLED), see irled_fn. */
+    drv_gpio_inst_t *cds;         /* CDS photocell input (low = dark) */
+    drv_gpio_inst_t *rled;        /* IR-LED board enable output (high = on) */
+    pthread_t        irled_thread;/* day/night poll loop */
+    int              irled_started;
+    volatile int     irled_run;
+
     char             wake_src[MODEM_WAKE_SRC_LEN]; /* wake-source name, "" if none */
     char             imei[MODEM_IMEI_LEN + 1];     /* cached IMEI string */
     int              imei_valid;  /* IMEI cached */
@@ -94,6 +118,110 @@ static void req_ready_set(int high)
     if (g_modem.req_ready)
         drv_gpio_value_set(g_modem.req_ready,
                            high ? GPIO_PV_HIGH : GPIO_PV_LOW);
+}
+
+/*
+ * Poll the CDS photocell and mirror it onto RLED: dark (CDS low) -> IR on
+ * (RLED high), light (CDS high) -> IR off. A reading must hold for
+ * IRLED_DEBOUNCE_SAMPLES consecutive polls before it takes effect, so the
+ * illuminator doesn't flicker around dusk/dawn or on sensor noise.
+ */
+static void *irled_fn(void *arg)
+{
+    gpio_pin_value_t applied = GPIO_PV_INVALID; /* CDS level currently reflected on RLED */
+    gpio_pin_value_t cand    = GPIO_PV_INVALID; /* candidate level being debounced */
+    int              stable  = 0;
+
+    (void)arg;
+    while (g_modem.irled_run) {
+        gpio_pin_value_t v = drv_gpio_value_get(g_modem.cds);
+
+        if (v == GPIO_PV_LOW || v == GPIO_PV_HIGH) {
+            if (v == cand) {
+                if (stable < IRLED_DEBOUNCE_SAMPLES)
+                    stable++;
+            } else {
+                cand   = v;
+                stable = 1;
+            }
+
+            if (stable >= IRLED_DEBOUNCE_SAMPLES && v != applied) {
+                /* Only commit `applied` when the pin actually toggled; on a
+                 * failed set, leave it so the next poll retries (v != applied
+                 * still holds) instead of latching a wrong IR state. */
+                if (drv_gpio_value_set(g_modem.rled,
+                        v == GPIO_PV_LOW ? GPIO_PV_HIGH : GPIO_PV_LOW) == 0) {
+                    applied = v;
+                    MODEM_LOG("CDS %s -> IR %s",
+                              v == GPIO_PV_LOW ? "dark" : "light",
+                              v == GPIO_PV_LOW ? "on"   : "off");
+                } else {
+                    MODEM_LOG("irled: RLED set failed, retrying next poll");
+                }
+            }
+        }
+        sleep_ms(IRLED_POLL_MS);
+    }
+    return NULL;
+}
+
+static void irled_start(void)
+{
+    /* RLED enable output, default off. */
+    drv_fpioa_set_pin_func(MODEM_RLED_GPIO, GPIO0 + MODEM_RLED_GPIO);
+    if (drv_gpio_inst_create(MODEM_RLED_GPIO, &g_modem.rled) != 0) {
+        MODEM_LOG("irled: create RLED gpio %d failed", MODEM_RLED_GPIO);
+        g_modem.rled = NULL;
+        return;
+    }
+    if (drv_gpio_mode_set(g_modem.rled, GPIO_DM_OUTPUT) != 0) {
+        MODEM_LOG("irled: set RLED output failed");
+        drv_gpio_inst_destroy(&g_modem.rled);
+        return;
+    }
+    drv_gpio_value_set(g_modem.rled, GPIO_PV_LOW);
+
+    /* CDS photocell input, no internal pull: the external sensor defines both
+     * levels (day = high, dark = low) and its dark-state low is high-impedance,
+     * so an internal pull-up would fight it and the node could never read low. */
+    drv_fpioa_set_pin_func(MODEM_CDS_GPIO, GPIO0 + MODEM_CDS_GPIO);
+    if (drv_gpio_inst_create(MODEM_CDS_GPIO, &g_modem.cds) != 0) {
+        MODEM_LOG("irled: create CDS gpio %d failed", MODEM_CDS_GPIO);
+        drv_gpio_inst_destroy(&g_modem.rled);
+        return;
+    }
+    if (drv_gpio_mode_set(g_modem.cds, GPIO_DM_INPUT) != 0) {
+        MODEM_LOG("irled: set CDS input failed");
+        drv_gpio_inst_destroy(&g_modem.cds);
+        drv_gpio_inst_destroy(&g_modem.rled);
+        return;
+    }
+
+    g_modem.irled_run = 1;
+    if (pthread_create(&g_modem.irled_thread, NULL, irled_fn, NULL) == 0) {
+        g_modem.irled_started = 1;
+        MODEM_LOG("irled: CDS=GPIO%d RLED=GPIO%d", MODEM_CDS_GPIO, MODEM_RLED_GPIO);
+    } else {
+        MODEM_LOG("irled: create thread failed");
+        g_modem.irled_run = 0;
+        drv_gpio_inst_destroy(&g_modem.cds);
+        drv_gpio_inst_destroy(&g_modem.rled);
+    }
+}
+
+static void irled_stop(void)
+{
+    if (g_modem.irled_started) {
+        g_modem.irled_run = 0;
+        pthread_join(g_modem.irled_thread, NULL);
+        g_modem.irled_started = 0;
+    }
+    if (g_modem.cds)
+        drv_gpio_inst_destroy(&g_modem.cds);
+    if (g_modem.rled) {
+        drv_gpio_value_set(g_modem.rled, GPIO_PV_LOW); /* IR off on teardown */
+        drv_gpio_inst_destroy(&g_modem.rled);
+    }
 }
 
 /*
@@ -429,6 +557,7 @@ int modem_init(const modem_cfg_t *cfg)
 
     latch_wakeup_source();
     at_start();
+    irled_start();   /* light-controlled IR illuminator; independent of the AT link */
 
     g_modem.inited = 1;
     MODEM_LOG("init ok: req_ready=GPIO%d at=%s",
@@ -441,7 +570,8 @@ void modem_deinit(void)
     if (!g_modem.inited)
         return;
 
-    at_stop(); /* stop the AT reader thread and close the port */
+    at_stop();   /* stop the AT reader thread and close the port */
+    irled_stop(); /* stop the day/night poll loop, IR off */
 
     if (g_modem.req_ready)
         drv_gpio_inst_destroy(&g_modem.req_ready);
