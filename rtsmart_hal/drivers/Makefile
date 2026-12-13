@@ -13,6 +13,7 @@ subdirs-y := \
 	tsensor \
 	wdt \
 	spi \
+	pdm_array \
 	fft \
 	pwm \
 	uart \
